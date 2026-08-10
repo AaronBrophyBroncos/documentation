@@ -1,0 +1,281 @@
+---
+title: "NFL Card Sim: Game Design Document"
+description: "GDD and gameplay walkthrough for a text-based NFL trading card collecting, grading, and selling simulation."
+icon: "cards"
+---
+
+## Overview
+
+A text-based simulation where players buy packs of NFL trading cards, manage inventory, send cards to professional grading, and sell for profit. The economy is driven by a dynamic valuation algorithm tied to real NFL rosters, card rarity variants, and post-grading condition multipliers.
+
+**The Chase Card at launch:** Jayden Daniels Rookie Card, Gold Parallel.
+
+---
+
+## 1. Card Valuation System
+
+Every card has a **Market Value** recalculated from three factors: player value, variant multiplier, and (once graded) condition multiplier.
+
+### 1.1 Master Formula
+
+```text
+MarketValue = BasePlayerValue
+            x VariantMultiplier
+            x RookieMultiplier
+            x ChaseMultiplier
+            x GradeMultiplier
+            x MarketVolatility
+```
+
+All multipliers default to `1.0` when not applicable (for example, ungraded cards use `GradeMultiplier = 1.0`).
+
+### 1.2 Base Player Value
+
+Derived from a composite Player Score (0 to 100) that blends popularity and on-field production:
+
+```text
+PlayerScore = (0.40 * PerformanceRating)
+            + (0.35 * PopularityIndex)
+            + (0.15 * PositionWeight)
+            + (0.10 * TeamMarketSize)
+
+BasePlayerValue = 5 * (PlayerScore ^ 1.6)
+```
+
+| Tier | PlayerScore | Example Players | BasePlayerValue |
+| --- | --- | --- | --- |
+| S, Superstar | 90 to 100 | Patrick Mahomes, Justin Jefferson, Ja'Marr Chase | $$110 to $$160 |
+| A, Star | 80 to 89 | CeeDee Lamb, Josh Allen, Micah Parsons | $$75 to $$105 |
+| B, Starter | 65 to 79 | Solid QB1/WR2 starters | $$30 to $$70 |
+| C, Role Player | 45 to 64 | Rotational starters, special teams | $$10 to $$28 |
+| D, Benchwarmer | Under 45 | Depth, practice squad callups | $$2 to $$9 |
+
+**PositionWeight:** QB `1.00`, WR `0.92`, RB `0.85`, TE `0.78`, EDGE/CB `0.72`, OL/DL interior `0.60`.
+
+### 1.3 Variant Multiplier
+
+| Variant | Rarity | Multiplier |
+| --- | --- | --- |
+| Common Base | ~70% of pulls | x1.0 |
+| Uncommon Silver Parallel | ~20% | x2.5 |
+| Rare Gold Parallel | ~7% | x6.0 |
+| Ultra-Rare "Downtown" Insert | ~2.5% | x15.0 |
+| 1-of-1 Autograph | ~0.5% | x50.0 |
+
+### 1.4 Rookie and Chase Multipliers
+
+- **RookieMultiplier:** `x1.8` for any card flagged as an RC.
+- **ChaseMultiplier:** `x3.5` applied only to the Jayden Daniels RC Gold Parallel at launch. This makes it the single most valuable card in the game.
+
+**Chase card baseline math (ungraded):**
+
+```text
+BasePlayerValue (Jayden Daniels, PlayerScore ~ 88)  ~ $95
+x VariantMultiplier (Gold Parallel)                 x 6.0
+x RookieMultiplier                                  x 1.8
+x ChaseMultiplier                                   x 3.5
+= ~$3,591 ungraded market value
+```
+
+A Gem Mint 10 pushes it above **\$28,000** (see grade table below).
+
+### 1.5 Market Volatility
+
+A small random walk applied per in-game day: `MarketVolatility = 1.0 +/- rand(0, 0.08)`. Keeps prices realistic without breaking economy balance.
+
+### 1.6 Grade Multiplier
+
+| Grade | Label | Probability | Multiplier |
+| --- | --- | --- | --- |
+| 1 | Poor | 1% | x0.15 |
+| 2 | Fair | 2% | x0.25 |
+| 3 | Good | 3% | x0.35 |
+| 4 | Very Good | 4% | x0.55 |
+| 5 | Excellent | 10% | x0.80 |
+| 6 | Excellent-Mint | 18% | x1.10 |
+| 7 | Near Mint | 25% | x1.40 |
+| 8 | Near Mint-Mint | 20% | x1.90 |
+| 9 | Mint | 12% | x3.50 |
+| 10 | Gem Mint | 5% | x8.00 |
+
+Probabilities sum to 100%. The curve favors 6 to 8 (mid-grade), with 9 and 10 rare and 1 to 4 extremely rare.
+
+---
+
+## 2. The Store: Packs and Pull Rates
+
+### 2.1 Rookie Hype Pack, \$50
+
+5 cards per pack. Rookie-heavy.
+
+| Slot | Odds |
+| --- | --- |
+| Common Base (veteran or role rookie) | 80% |
+| Uncommon Silver Parallel | 15% |
+| Rare Gold Parallel | 4.5% |
+| Ultra-Rare Downtown Insert | 0.49% |
+| 1-of-1 Autograph | 0.01% |
+| **Jayden Daniels RC Gold Parallel** | 0.05% |
+
+### 2.2 Pro Bowl Pack, \$150
+
+7 cards. Guarantees at least one **Star (Tier A) or Superstar (Tier S)** player.
+
+| Slot | Odds |
+| --- | --- |
+| Common Base | 60% |
+| Uncommon Silver Parallel | 25% |
+| Rare Gold Parallel | 12% |
+| Ultra-Rare Downtown Insert | 2.8% |
+| 1-of-1 Autograph | 0.2% |
+| **Jayden Daniels RC Gold Parallel** | 0.35% |
+
+### 2.3 Hobby Box, \$500
+
+12 cards. Guarantees **one "hit"** (Ultra-Rare Downtown Insert or 1-of-1 Autograph). Best odds at the chase card.
+
+| Slot (11 base slots) | Odds |
+| --- | --- |
+| Common Base | 45% |
+| Uncommon Silver Parallel | 30% |
+| Rare Gold Parallel | 20% |
+| Ultra-Rare Downtown Insert | 4.5% |
+| 1-of-1 Autograph | 0.5% |
+
+| Guaranteed Hit Slot (1 slot) | Odds |
+| --- | --- |
+| Ultra-Rare Downtown Insert | 92% |
+| 1-of-1 Autograph | 8% |
+| **Jayden Daniels RC Gold Parallel (rolled inside hit slot)** | 2.5% |
+
+---
+
+## 3. Inventory and Card View Interface
+
+When a pack opens, results render as a grid. Each card is clickable and opens the **Card View**:
+
+```text
++----------------------------------------+
+|  CARD VIEW                             |
++----------------------------------------+
+|  Player:       Jayden Daniels          |
+|  Team:         Washington Commanders   |
+|  Position:     QB                      |
+|  Variant:      Gold Parallel (RC)      |
+|  Card ID:      #WAS-JD5-GOLD-000487    |
+|  Grade:        Ungraded                |
+|  Market Value: $3,591.42               |
++----------------------------------------+
+|  [ Send to Grading ]                   |
+|  [ Sell Instantly for Market Value ]   |
+|  [ Back to Inventory ]                 |
++----------------------------------------+
+```
+
+---
+
+## 4. Grading Mechanics
+
+1. Player selects **Send to Grading** on any ungraded card.
+2. Card enters the **Grading Queue**, status flips to `Unavailable`, and a **60-second real-time timer** starts. The card cannot be sold or re-graded during this window.
+3. After 60 seconds, the grade is rolled against the probability curve in section 1.6.
+4. The card returns with a permanent grade (1 to 10) and its Market Value is recalculated using the new `GradeMultiplier`.
+5. Graded cards display the grade prominently in the Card View and command their new value on sale.
+
+Grading is free at launch; a paid "express" and "bulk" service can be layered in later.
+
+---
+
+## 5. Sample Gameplay Walkthrough
+
+**Starting balance: \$1,000.00**
+
+### Step 1: Buy a Hobby Box (\$500)
+
+```text
+Balance: $1,000.00 -> $500.00
+Opening Hobby Box... 12 cards revealed:
+```
+
+| # | Card | Variant | Value |
+| --- | --- | --- | --- |
+| 1 | Jaylen Waddle (MIA, WR) | Common Base | \$42.10 |
+| 2 | Trevor Lawrence (JAX, QB) | Common Base | \$58.75 |
+| 3 | George Kittle (SF, TE) | Silver Parallel | \$141.20 |
+| 4 | Sauce Gardner (NYJ, CB) | Common Base | \$36.90 |
+| 5 | Bijan Robinson (ATL, RB) | Silver Parallel | \$185.60 |
+| 6 | Puka Nacua (LAR, WR) | Gold Parallel (RC) | \$612.40 |
+| 7 | Derrick Henry (BAL, RB) | Common Base | \$47.30 |
+| 8 | Brock Bowers (LV, TE) | Silver Parallel (RC) | \$268.55 |
+| 9 | Micah Parsons (DAL, EDGE) | Gold Parallel | \$498.15 |
+| 10 | Tyreek Hill (MIA, WR) | Common Base | \$92.40 |
+| 11 | CeeDee Lamb (DAL, WR) | Silver Parallel | \$232.10 |
+| 12 | **Jayden Daniels (WAS, QB), Gold Parallel RC** (Guaranteed Hit Slot) | Ultra-Rare Chase | **\$3,591.42** |
+
+**Pack total value: \$5,806.87** (an above-average box thanks to the chase pull).
+
+### Step 2: Open the Card View for Jayden Daniels
+
+```text
+Player:       Jayden Daniels
+Team:         Washington Commanders
+Position:     QB
+Variant:      Gold Parallel (RC)
+Grade:        Ungraded
+Market Value: $3,591.42
+
+[ Send to Grading ]  [ Sell Instantly ]  [ Back ]
+```
+
+Select **Send to Grading**.
+
+### Step 3: Grading Queue (60-second wait)
+
+```text
+[00:60] Jayden Daniels RC Gold, Status: GRADING (Unavailable)
+...
+[00:00] Grading complete!
+```
+
+### Step 4: Grade Roll
+
+RNG returns a **9 (Mint)**. `GradeMultiplier = x3.50`.
+
+```text
+New Market Value = $3,591.42 * 3.50
+                 = $12,569.97
+```
+
+### Step 5: Updated Card View
+
+```text
+Player:       Jayden Daniels
+Variant:      Gold Parallel (RC)
+Grade:        9, Mint
+Market Value: $12,569.97
+
+[ Sell Instantly ]  [ List on Marketplace ]  [ Back ]
+```
+
+### Step 6: Sell
+
+Player chooses **Sell Instantly**.
+
+```text
+Starting balance:        $1,000.00
+Hobby Box purchase:      -$500.00
+Sale of graded Jayden:   +$12,569.97
+-------------------------------------
+Ending balance:          $13,069.97
+```
+
+Remaining 11 cards stay in inventory for grading, holding, or sale.
+
+---
+
+## 6. Design Notes and Balance Levers
+
+- **Chase economy:** The Jayden Daniels Gold Parallel RC is intentionally scarce (~1-in-2,000 packs weighted across store) so the market stays hungry.
+- **Grading as a gamble:** Sending a \$3.5K card to grading can 3.5x it at Mint or 8x it at Gem Mint, but a Grade 5 halves the value. This creates real risk/reward tension.
+- **Anti-inflation:** `MarketVolatility` plus periodic "set rotation" (new rookie classes each season) prevents card values from spiraling.
+- **Progression loop:** Rookie Hype, then Pro Bowl, then Hobby Box mirrors real hobby collector progression and gates the chase behind meaningful spend.

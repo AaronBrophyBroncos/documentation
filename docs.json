@@ -31,7 +31,18 @@
           "icon": "newspaper"
         }
       ]
-    }
+    },
+    "groups": [
+      {
+        "group": "Getting Started",
+        "pages": [
+          "index",
+          "quickstart",
+          "gridiron-vault-gdd",
+          "games/nfl-card-sim-gdd"
+        ]
+      }
+    ]
   },
   "logo": {
     "light": "/logo/light.svg",
