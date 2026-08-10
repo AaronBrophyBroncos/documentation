@@ -1,0 +1,578 @@
+---
+title: "NFL Card Sim: Python Prototype"
+sidebarTitle: "Python Prototype"
+description: "Runnable Python game with 32-team roster, marketplace, market drift, and performance spikes."
+---
+
+## How to run
+
+1. Install Python 3.10\+.
+2. Save the code below as `nfl_card_sim.py`.
+3. Run: `python nfl_card_sim.py`
+
+No external dependencies required. Save file is `save.json` in the same directory.
+
+## Features
+
+- Full 32-team NFL roster (2 stars \+ 1 rookie per team where applicable, plus depth).
+- **Marketplace** with auto-generated listings and an 8% seller fee.
+- **Daily market drift**: every 24h in-game each player gets a small price walk.
+- **Performance spikes**: random weekly "breakout" events multiply a player's value.
+- All prior GDD systems: packs, pull rates, Card View, grading queue with 60s timer, weighted 1-10 grades.
+
+## Full source
+
+```python nfl_card_sim.py
+"""
+NFL Card Sim - text-based prototype (v2).
+Adds: full 32-team roster, marketplace w/ 8% fee, daily drift, performance spikes.
+"""
+
+import json
+import os
+import random
+import time
+import uuid
+from dataclasses import dataclass, field, asdict
+from typing import List, Optional, Dict
+
+SAVE_FILE = "save.json"
+DAY_SECONDS = 86400
+WEEK_SECONDS = 604800
+MARKETPLACE_FEE = 0.08
+
+# ---------- 32-team roster ----------
+# tier: S, A_ROOKIE, A, B, C, D
+# score: 0-100 base player score
+def R(name, team, pos, tier, score, rookie=False, chase=False):
+    return {"name": name, "team": team, "pos": pos, "tier": tier,
+            "score": score, "rookie": rookie, "chase": chase}
+
+ROSTER = [
+    # AFC East
+    R("Josh Allen", "BUF", "QB", "S", 94),
+    R("James Cook", "BUF", "RB", "B", 74),
+    R("Keon Coleman", "BUF", "WR", "A_ROOKIE", 78, rookie=True),
+    R("Tyreek Hill", "MIA", "WR", "S", 92),
+    R("Jaylen Waddle", "MIA", "WR", "B", 78),
+    R("Tua Tagovailoa", "MIA", "QB", "B", 79),
+    R("Drake Maye", "NE", "QB", "A_ROOKIE", 80, rookie=True),
+    R("Rhamondre Stevenson", "NE", "RB", "C", 65),
+    R("Garrett Wilson", "NYJ", "WR", "A", 84),
+    R("Breece Hall", "NYJ", "RB", "A", 82),
+    R("Sauce Gardner", "NYJ", "CB", "A", 82),
+    # AFC North
+    R("Lamar Jackson", "BAL", "QB", "S", 95),
+    R("Derrick Henry", "BAL", "RB", "A", 84),
+    R("Zay Flowers", "BAL", "WR", "B", 76),
+    R("Joe Burrow", "CIN", "QB", "S", 93),
+    R("Ja'Marr Chase", "CIN", "WR", "S", 96),
+    R("Tee Higgins", "CIN", "WR", "A", 84),
+    R("Myles Garrett", "CLE", "EDGE", "S", 94),
+    R("Nick Chubb", "CLE", "RB", "B", 76),
+    R("Amari Cooper", "CLE", "WR", "B", 78),
+    R("George Pickens", "PIT", "WR", "B", 76),
+    R("T.J. Watt", "PIT", "EDGE", "S", 93),
+    R("Russell Wilson", "PIT", "QB", "C", 68),
+    # AFC South
+    R("C.J. Stroud", "HOU", "QB", "A", 88),
+    R("Nico Collins", "HOU", "WR", "A", 84),
+    R("Will Anderson Jr.", "HOU", "EDGE", "A", 83),
+    R("Anthony Richardson", "IND", "QB", "B", 74),
+    R("Jonathan Taylor", "IND", "RB", "A", 82),
+    R("Josh Downs", "IND", "WR", "C", 68),
+    R("Trevor Lawrence", "JAX", "QB", "B", 76),
+    R("Brian Thomas Jr.", "JAX", "WR", "A_ROOKIE", 80, rookie=True),
+    R("Travis Etienne", "JAX", "RB", "B", 74),
+    R("Will Levis", "TEN", "QB", "C", 64),
+    R("Calvin Ridley", "TEN", "WR", "B", 74),
+    R("Tony Pollard", "TEN", "RB", "C", 68),
+    # AFC West
+    R("Patrick Mahomes", "KC", "QB", "S", 98),
+    R("Travis Kelce", "KC", "TE", "A", 86),
+    R("Xavier Worthy", "KC", "WR", "A_ROOKIE", 76, rookie=True),
+    R("Justin Herbert", "LAC", "QB", "A", 86),
+    R("Ladd McConkey", "LAC", "WR", "A_ROOKIE", 74, rookie=True),
+    R("J.K. Dobbins", "LAC", "RB", "C", 66),
+    R("Maxx Crosby", "LV", "EDGE", "A", 87),
+    R("Davante Adams", "LV", "WR", "A", 86),
+    R("Brock Bowers", "LV", "TE", "A_ROOKIE", 82, rookie=True),
+    R("Bo Nix", "DEN", "QB", "A_ROOKIE", 75, rookie=True),
+    R("Courtland Sutton", "DEN", "WR", "B", 74),
+    R("Patrick Surtain II", "DEN", "CB", "A", 84),
+    # NFC East
+    R("Dak Prescott", "DAL", "QB", "A", 86),
+    R("CeeDee Lamb", "DAL", "WR", "S", 91),
+    R("Micah Parsons", "DAL", "EDGE", "S", 92),
+    R("Jalen Hurts", "PHI", "QB", "S", 91),
+    R("A.J. Brown", "PHI", "WR", "A", 88),
+    R("Saquon Barkley", "PHI", "RB", "A", 87),
+    R("Jayden Daniels", "WAS", "QB", "A_ROOKIE", 88, rookie=True, chase=True),
+    R("Terry McLaurin", "WAS", "WR", "A", 82),
+    R("Brian Robinson Jr.", "WAS", "RB", "C", 66),
+    R("Daniel Jones", "NYG", "QB", "C", 62),
+    R("Malik Nabers", "NYG", "WR", "A_ROOKIE", 82, rookie=True),
+    R("Dexter Lawrence", "NYG", "DL", "A", 84),
+    # NFC North
+    R("Jared Goff", "DET", "QB", "A", 84),
+    R("Amon-Ra St. Brown", "DET", "WR", "A", 88),
+    R("Aidan Hutchinson", "DET", "EDGE", "A", 86),
+    R("Justin Jefferson", "MIN", "WR", "S", 97),
+    R("J.J. McCarthy", "MIN", "QB", "A_ROOKIE", 76, rookie=True),
+    R("Aaron Jones", "MIN", "RB", "B", 74),
+    R("Jordan Love", "GB", "QB", "A", 82),
+    R("Josh Jacobs", "GB", "RB", "B", 78),
+    R("Jayden Reed", "GB", "WR", "B", 74),
+    R("Caleb Williams", "CHI", "QB", "A_ROOKIE", 85, rookie=True),
+    R("DJ Moore", "CHI", "WR", "A", 82),
+    R("Rome Odunze", "CHI", "WR", "A_ROOKIE", 78, rookie=True),
+    # NFC South
+    R("Kirk Cousins", "ATL", "QB", "B", 76),
+    R("Bijan Robinson", "ATL", "RB", "A", 84),
+    R("Drake London", "ATL", "WR", "A", 82),
+    R("Bryce Young", "CAR", "QB", "C", 62),
+    R("Chuba Hubbard", "CAR", "RB", "C", 66),
+    R("Diontae Johnson", "CAR", "WR", "C", 70),
+    R("Derek Carr", "NO", "QB", "B", 72),
+    R("Chris Olave", "NO", "WR", "A", 82),
+    R("Alvin Kamara", "NO", "RB", "B", 78),
+    R("Baker Mayfield", "TB", "QB", "B", 78),
+    R("Mike Evans", "TB", "WR", "A", 84),
+    R("Bucky Irving", "TB", "RB", "B", 74),
+    # NFC West
+    R("Kyler Murray", "ARI", "QB", "A", 82),
+    R("Marvin Harrison Jr.", "ARI", "WR", "A_ROOKIE", 84, rookie=True),
+    R("James Conner", "ARI", "RB", "B", 74),
+    R("Matthew Stafford", "LAR", "QB", "B", 78),
+    R("Puka Nacua", "LAR", "WR", "A", 84),
+    R("Cooper Kupp", "LAR", "WR", "A", 84),
+    R("Brock Purdy", "SF", "QB", "A", 84),
+    R("Christian McCaffrey", "SF", "RB", "S", 92),
+    R("George Kittle", "SF", "TE", "A", 84),
+    R("Geno Smith", "SEA", "QB", "B", 76),
+    R("DK Metcalf", "SEA", "WR", "A", 82),
+    R("Kenneth Walker III", "SEA", "RB", "B", 76),
+    # Depth / role
+    R("Deep Roster OL A", "FA", "OL", "D", 32),
+    R("Deep Roster OL B", "FA", "OL", "D", 30),
+    R("Deep Roster DL",   "FA", "DL", "D", 34),
+    R("Practice Squad WR","FA", "WR", "D", 28),
+]
+
+POSITION_WEIGHT = {"QB":1.00,"WR":0.92,"RB":0.85,"TE":0.78,"EDGE":0.72,"CB":0.72,"OL":0.60,"DL":0.60}
+
+VARIANTS = {
+    "Common Base":       {"mult": 1.0},
+    "Silver Parallel":   {"mult": 2.5},
+    "Gold Parallel":     {"mult": 6.0},
+    "Downtown Insert":   {"mult": 15.0},
+    "1-of-1 Autograph":  {"mult": 50.0},
+}
+
+GRADE_PROBS = [1,2,3,4,10,18,25,20,12,5]
+GRADE_MULTS = {1:0.15,2:0.25,3:0.35,4:0.55,5:0.80,6:1.10,7:1.40,8:1.90,9:3.50,10:8.00}
+
+ROOKIE_MULT = 1.8
+CHASE_MULT  = 3.5
+
+# ---------- Market state ----------
+# player_mods maps player name -> current multiplier (drift + spike combined)
+DEFAULT_PLAYER_MOD = 1.0
+
+# ---------- Card ----------
+@dataclass
+class Card:
+    id: str
+    name: str
+    team: str
+    pos: str
+    variant: str
+    rookie: bool
+    chase: bool
+    score: int
+    grade: Optional[int] = None
+    grading_until: float = 0.0
+    listed_price: Optional[float] = None  # if listed on marketplace
+
+    def base_value(self, mods: Dict[str, float]) -> float:
+        pw = POSITION_WEIGHT.get(self.pos, 0.7)
+        bpv = 5 * ((self.score * (0.85 + 0.15*pw)) ** 1.6) / 100
+        return bpv * mods.get(self.name, DEFAULT_PLAYER_MOD)
+
+    def market_value(self, mods: Dict[str, float]) -> float:
+        v = self.base_value(mods)
+        v *= VARIANTS[self.variant]["mult"]
+        if self.rookie: v *= ROOKIE_MULT
+        if self.chase and self.variant == "Gold Parallel": v *= CHASE_MULT
+        if self.grade is not None: v *= GRADE_MULTS[self.grade]
+        return round(v, 2)
+
+    def is_grading(self) -> bool:
+        return self.grading_until > time.time()
+
+# ---------- Packs ----------
+PACKS = {
+    "rookie_hype": {
+        "name": "Rookie Hype Pack", "price": 50, "cards": 5,
+        "variant_odds": [("Common Base",80),("Silver Parallel",15),("Gold Parallel",4.5),("Downtown Insert",0.49),("1-of-1 Autograph",0.01)],
+        "chase_odds": 0.05, "rookie_weight": 0.6, "guarantee_star": False, "guaranteed_hit": False,
+    },
+    "pro_bowl": {
+        "name": "Pro Bowl Pack", "price": 150, "cards": 7,
+        "variant_odds": [("Common Base",60),("Silver Parallel",25),("Gold Parallel",12),("Downtown Insert",2.8),("1-of-1 Autograph",0.2)],
+        "chase_odds": 0.35, "rookie_weight": 0.25, "guarantee_star": True, "guaranteed_hit": False,
+    },
+    "hobby_box": {
+        "name": "Hobby Box", "price": 500, "cards": 12,
+        "variant_odds": [("Common Base",45),("Silver Parallel",30),("Gold Parallel",20),("Downtown Insert",4.5),("1-of-1 Autograph",0.5)],
+        "chase_odds": 2.5, "rookie_weight": 0.35, "guarantee_star": False, "guaranteed_hit": True,
+    },
+}
+
+def pick_variant(odds):
+    variants, weights = zip(*odds)
+    return random.choices(variants, weights=weights, k=1)[0]
+
+def pick_player(rookie_weight: float, star_only: bool = False):
+    pool = ROSTER
+    if star_only:
+        pool = [p for p in ROSTER if p["tier"] in ("S","A","A_ROOKIE")]
+    if random.random() < rookie_weight:
+        rookies = [p for p in pool if p["rookie"]]
+        if rookies: return random.choice(rookies)
+    return random.choice(pool)
+
+def make_card(player, variant) -> Card:
+    return Card(
+        id=str(uuid.uuid4())[:8],
+        name=player["name"], team=player["team"], pos=player["pos"],
+        variant=variant, rookie=player.get("rookie",False),
+        chase=player.get("chase",False), score=player["score"],
+    )
+
+def open_pack(pack_key: str) -> List[Card]:
+    pack = PACKS[pack_key]
+    cards: List[Card] = []
+    chase_hit = random.random()*100 < pack["chase_odds"]
+
+    if pack["guarantee_star"]:
+        p = pick_player(rookie_weight=0.0, star_only=True)
+        cards.append(make_card(p, pick_variant(pack["variant_odds"])))
+
+    if pack["guaranteed_hit"]:
+        hit_variant = random.choices(["Downtown Insert","1-of-1 Autograph"], weights=[92,8], k=1)[0]
+        if chase_hit:
+            chase_player = next(p for p in ROSTER if p.get("chase"))
+            cards.append(make_card(chase_player, "Gold Parallel"))
+        else:
+            cards.append(make_card(pick_player(pack["rookie_weight"]), hit_variant))
+
+    while len(cards) < pack["cards"]:
+        cards.append(make_card(pick_player(pack["rookie_weight"]), pick_variant(pack["variant_odds"])))
+
+    if chase_hit and not any(c.chase for c in cards):
+        chase_player = next(p for p in ROSTER if p.get("chase"))
+        cards[-1] = make_card(chase_player, "Gold Parallel")
+    return cards
+
+# ---------- Marketplace listing (npc-generated) ----------
+@dataclass
+class Listing:
+    listing_id: str
+    seller: str  # "npc" or "player"
+    card: Card
+    asking_price: float
+
+def generate_npc_listing(mods: Dict[str, float]) -> Listing:
+    player = pick_player(rookie_weight=0.2)
+    variant = pick_variant([("Common Base",55),("Silver Parallel",28),("Gold Parallel",13),("Downtown Insert",3.5),("1-of-1 Autograph",0.5)])
+    card = make_card(player, variant)
+    # occasionally graded
+    if random.random() < 0.35:
+        card.grade = random.choices(range(1,11), weights=GRADE_PROBS, k=1)[0]
+    mv = card.market_value(mods)
+    # NPCs price between 85% and 130% of MV
+    price = round(mv * random.uniform(0.85, 1.30), 2)
+    return Listing(listing_id=str(uuid.uuid4())[:6], seller="npc", card=card, asking_price=price)
+
+# ---------- Game state ----------
+@dataclass
+class Game:
+    balance: float = 1000.0
+    inventory: List[Card] = field(default_factory=list)
+    listings: List[Listing] = field(default_factory=list)  # active marketplace listings
+    player_mods: Dict[str, float] = field(default_factory=dict)
+    last_drift: float = 0.0
+    last_spike: float = 0.0
+    news: List[str] = field(default_factory=list)
+
+    def save(self):
+        data = {
+            "balance": self.balance,
+            "inventory": [asdict(c) for c in self.inventory],
+            "listings": [{"listing_id": l.listing_id, "seller": l.seller,
+                          "card": asdict(l.card), "asking_price": l.asking_price} for l in self.listings],
+            "player_mods": self.player_mods,
+            "last_drift": self.last_drift,
+            "last_spike": self.last_spike,
+            "news": self.news[-20:],
+        }
+        with open(SAVE_FILE,"w") as f: json.dump(data, f, indent=2)
+
+    @classmethod
+    def load(cls):
+        if not os.path.exists(SAVE_FILE): return cls()
+        with open(SAVE_FILE) as f: data = json.load(f)
+        g = cls(balance=data["balance"])
+        g.inventory = [Card(**c) for c in data.get("inventory",[])]
+        g.listings = [Listing(listing_id=l["listing_id"], seller=l["seller"],
+                              card=Card(**l["card"]), asking_price=l["asking_price"])
+                      for l in data.get("listings",[])]
+        g.player_mods = data.get("player_mods", {})
+        g.last_drift = data.get("last_drift", 0.0)
+        g.last_spike = data.get("last_spike", 0.0)
+        g.news = data.get("news", [])
+        return g
+
+# ---------- Market dynamics ----------
+def apply_daily_drift(g: Game):
+    """Every 24h, drift each player's mod by a small random walk toward 1.0."""
+    now = time.time()
+    if now - g.last_drift < DAY_SECONDS: return
+    g.last_drift = now
+    for p in ROSTER:
+        current = g.player_mods.get(p["name"], 1.0)
+        # drift toward 1.0 (mean reversion) plus small noise
+        drift = (1.0 - current) * 0.15 + random.uniform(-0.06, 0.06)
+        new = max(0.4, min(2.5, current + drift))
+        g.player_mods[p["name"]] = round(new, 3)
+    g.news.append(f"[Day] Market drift applied to {len(ROSTER)} players.")
+
+def apply_performance_spikes(g: Game):
+    """Every ~week, 1-3 players get a breakout event."""
+    now = time.time()
+    if now - g.last_spike < WEEK_SECONDS: return
+    g.last_spike = now
+    events = random.randint(1,3)
+    for _ in range(events):
+        p = random.choice(ROSTER)
+        direction = random.choices(["breakout","slump","injury"], weights=[60,25,15], k=1)[0]
+        current = g.player_mods.get(p["name"], 1.0)
+        if direction == "breakout":
+            new = min(2.5, current * random.uniform(1.25, 1.75))
+            g.news.append(f"[NEWS] {p['name']} ({p['team']}) had a breakout game! Value spikes.")
+        elif direction == "slump":
+            new = max(0.4, current * random.uniform(0.75, 0.90))
+            g.news.append(f"[NEWS] {p['name']} ({p['team']}) slumped this week. Value dips.")
+        else:
+            new = max(0.4, current * random.uniform(0.55, 0.75))
+            g.news.append(f"[NEWS] {p['name']} ({p['team']}) placed on IR. Value crashes.")
+        g.player_mods[p["name"]] = round(new, 3)
+
+def refresh_marketplace(g: Game, target_size: int = 12):
+    """Ensure the marketplace has at least target_size NPC listings."""
+    while len([l for l in g.listings if l.seller == "npc"]) < target_size:
+        g.listings.append(generate_npc_listing(g.player_mods))
+
+# ---------- UI ----------
+def banner(): print("\n" + "="*60)
+
+def show_store(g: Game):
+    banner(); print(f"STORE  |  Balance: ${g.balance:,.2f}")
+    for i,(k,p) in enumerate(PACKS.items(),1):
+        print(f"  [{i}] {p['name']:<18} ${p['price']:<5}  ({p['cards']} cards)")
+    print("  [b] Back")
+    c = input("> ").strip().lower()
+    keys = list(PACKS.keys())
+    if c in ("1","2","3"):
+        key = keys[int(c)-1]; price = PACKS[key]["price"]
+        if g.balance < price: print("Not enough cash."); return
+        g.balance -= price
+        print(f"\nOpening {PACKS[key]['name']}...\n")
+        pulls = open_pack(key)
+        g.inventory.extend(pulls)
+        for i,card in enumerate(pulls,1):
+            tag = " CHASE!" if card.chase and card.variant=="Gold Parallel" else ""
+            mv = card.market_value(g.player_mods)
+            print(f"  {i:>2}. {card.name:<22} {card.team:<4} {card.pos:<4} {card.variant:<18} ${mv:>10,.2f}{tag}")
+        input("\n[enter] continue")
+
+def show_inventory(g: Game):
+    while True:
+        banner(); print(f"INVENTORY  |  Balance: ${g.balance:,.2f}  |  Cards: {len(g.inventory)}")
+        if not g.inventory: print("(empty)"); input("[enter]"); return
+        for i,c in enumerate(g.inventory,1):
+            if c.is_grading():
+                status = "GRADING"; mv = "---"
+            elif c.listed_price is not None:
+                status = f"LISTED ${c.listed_price:,.0f}"; mv = f"${c.market_value(g.player_mods):,.2f}"
+            elif c.grade:
+                status = f"Grade {c.grade}"; mv = f"${c.market_value(g.player_mods):,.2f}"
+            else:
+                status = "Ungraded"; mv = f"${c.market_value(g.player_mods):,.2f}"
+            print(f"  [{i:>2}] {c.name:<22} {c.variant:<18} {status:<16} {mv:>12}")
+        print("  [b] Back")
+        s = input("Select card #: ").strip().lower()
+        if s == "b": return
+        if not s.isdigit() or not (1 <= int(s) <= len(g.inventory)): continue
+        card_view(g, g.inventory[int(s)-1])
+
+def card_view(g: Game, card: Card):
+    while True:
+        banner()
+        print("CARD VIEW")
+        print(f"  Player:   {card.name}")
+        print(f"  Team/Pos: {card.team} / {card.pos}")
+        print(f"  Variant:  {card.variant}{' (RC)' if card.rookie else ''}")
+        print(f"  Card ID:  {card.id}")
+        mod = g.player_mods.get(card.name, 1.0)
+        if card.is_grading():
+            remaining = int(card.grading_until - time.time())
+            print(f"  Status:   GRADING ({remaining}s remaining)")
+            print(f"  Value:    (unavailable)")
+        else:
+            print(f"  Grade:    {card.grade if card.grade else 'Ungraded'}")
+            print(f"  Market Mod: x{mod:.2f}")
+            print(f"  Value:    ${card.market_value(g.player_mods):,.2f}")
+            if card.listed_price is not None:
+                print(f"  LISTED at ${card.listed_price:,.2f}")
+
+        print("\n  [1] Send to Grading" + ("  (unavailable)" if card.is_grading() or card.grade else ""))
+        print("  [2] Sell Instantly (to house)" + ("  (unavailable)" if card.is_grading() else ""))
+        print("  [3] List on Marketplace" + ("  (unavailable)" if card.is_grading() or card.listed_price is not None else ""))
+        print("  [4] Cancel Listing" + ("" if card.listed_price is not None else "  (n/a)"))
+        print("  [b] Back")
+        c = input("> ").strip().lower()
+        if c == "b": return
+        if c == "1" and not card.is_grading() and not card.grade:
+            card.grading_until = time.time() + 60
+            print("Sent to grading. 60s timer started."); time.sleep(1); return
+        if c == "2" and not card.is_grading():
+            v = card.market_value(g.player_mods)
+            g.balance += v
+            g.inventory.remove(card)
+            print(f"Sold to house for ${v:,.2f}."); time.sleep(1); return
+        if c == "3" and not card.is_grading() and card.listed_price is None:
+            mv = card.market_value(g.player_mods)
+            ask = input(f"Asking price (suggested ${mv:,.2f}): $").strip()
+            try: price = float(ask) if ask else mv
+            except ValueError: print("Invalid price."); time.sleep(1); continue
+            card.listed_price = round(price, 2)
+            g.listings.append(Listing(listing_id=str(uuid.uuid4())[:6],
+                                      seller="player", card=card, asking_price=card.listed_price))
+            print(f"Listed for ${card.listed_price:,.2f}. Marketplace fee 8% on sale.")
+            time.sleep(1); return
+        if c == "4" and card.listed_price is not None:
+            g.listings = [l for l in g.listings if not (l.seller=="player" and l.card.id == card.id)]
+            card.listed_price = None
+            print("Listing canceled."); time.sleep(1); return
+
+def show_marketplace(g: Game):
+    refresh_marketplace(g)
+    while True:
+        banner(); print(f"MARKETPLACE  |  Balance: ${g.balance:,.2f}  |  Fee: {int(MARKETPLACE_FEE*100)}%")
+        # attempt NPC purchases of player listings
+        simulate_npc_buyers(g)
+        my = [l for l in g.listings if l.seller == "player"]
+        npc = [l for l in g.listings if l.seller == "npc"]
+        print(f"\nYour listings ({len(my)}):")
+        for i,l in enumerate(my,1):
+            print(f"  [M{i}] {l.card.name:<22} {l.card.variant:<18} G:{l.card.grade or '-':<2}  ${l.asking_price:,.2f}")
+        print(f"\nFor sale ({len(npc)}):")
+        for i,l in enumerate(npc,1):
+            mv = l.card.market_value(g.player_mods)
+            delta = ((l.asking_price - mv) / mv) * 100 if mv else 0
+            print(f"  [{i:>2}] {l.card.name:<22} {l.card.variant:<18} G:{l.card.grade or '-':<2}  ${l.asking_price:,.2f}  (MV ${mv:,.2f}, {delta:+.0f}%)")
+        print("\n  [#] Buy listing  |  [r] Refresh  |  [b] Back")
+        s = input("> ").strip().lower()
+        if s == "b": return
+        if s == "r": refresh_marketplace(g); continue
+        if s.isdigit() and 1 <= int(s) <= len(npc):
+            listing = npc[int(s)-1]
+            if g.balance < listing.asking_price:
+                print("Not enough cash."); time.sleep(1); continue
+            g.balance -= listing.asking_price
+            g.inventory.append(listing.card)
+            g.listings.remove(listing)
+            print(f"Bought {listing.card.name} for ${listing.asking_price:,.2f}.")
+            time.sleep(1)
+
+def simulate_npc_buyers(g: Game):
+    """Randomly, NPC buyers purchase player listings priced at or below fair MV."""
+    for l in list(g.listings):
+        if l.seller != "player": continue
+        mv = l.card.market_value(g.player_mods)
+        # probability of sale higher when price is at or below MV
+        if l.asking_price <= mv:
+            p_sale = 0.35
+        elif l.asking_price <= mv * 1.15:
+            p_sale = 0.12
+        else:
+            p_sale = 0.03
+        if random.random() < p_sale:
+            gross = l.asking_price
+            net = round(gross * (1 - MARKETPLACE_FEE), 2)
+            g.balance += net
+            # remove card from inventory
+            g.inventory = [c for c in g.inventory if c.id != l.card.id]
+            g.listings.remove(l)
+            g.news.append(f"[SOLD] {l.card.name} {l.card.variant} sold for ${gross:,.2f} (net ${net:,.2f}).")
+
+def show_news(g: Game):
+    banner(); print("NEWS FEED")
+    if not g.news: print("(no news)")
+    for line in g.news[-15:]: print(" ", line)
+    input("\n[enter]")
+
+def process_grading(g: Game):
+    for card in g.inventory:
+        if card.grading_until and not card.is_grading() and card.grade is None:
+            grade = random.choices(range(1,11), weights=GRADE_PROBS, k=1)[0]
+            card.grade = grade
+            card.grading_until = 0.0
+            mv = card.market_value(g.player_mods)
+            msg = f"[GRADED] {card.name} {card.variant} -> Grade {grade}. New value: ${mv:,.2f}"
+            print("\n" + msg); g.news.append(msg)
+
+def main():
+    random.seed()
+    g = Game.load()
+    # initialize timers on first run
+    if g.last_drift == 0.0: g.last_drift = time.time() - DAY_SECONDS  # trigger drift immediately
+    if g.last_spike == 0.0: g.last_spike = time.time() - WEEK_SECONDS
+    print("NFL Card Sim v2 - 32 teams, marketplace, market drift, spikes")
+    while True:
+        process_grading(g)
+        apply_daily_drift(g)
+        apply_performance_spikes(g)
+        refresh_marketplace(g)
+        banner()
+        print(f"MAIN MENU  |  Balance: ${g.balance:,.2f}  |  Cards: {len(g.inventory)}  |  Listings: {len([l for l in g.listings if l.seller=='player'])}")
+        print("  [1] Store")
+        print("  [2] Inventory")
+        print("  [3] Marketplace")
+        print("  [4] News Feed")
+        print("  [5] Save & Quit")
+        c = input("> ").strip()
+        if c == "1": show_store(g)
+        elif c == "2": show_inventory(g)
+        elif c == "3": show_marketplace(g)
+        elif c == "4": show_news(g)
+        elif c == "5": g.save(); print("Saved. Bye."); return
+
+if __name__ == "__main__":
+    main()
+```
+
+## Testing the new systems fast
+
+The daily drift and weekly spike timers are real-time. To test them quickly without waiting 24h, edit these constants at the top:
+
+```python
+DAY_SECONDS = 300      # drift every 300 seconds
+WEEK_SECONDS = 9000     # spikes every 9000 seconds
+```
+
+## Next: browser UI
+
+For a Flask/FastAPI \+ React version, see [Browser Version (FastAPI \+ React)](/nfl-card-sim-web).

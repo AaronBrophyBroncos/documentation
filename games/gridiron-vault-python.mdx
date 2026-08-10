@@ -1,0 +1,457 @@
+---
+title: "Gridiron Vault: Playable Python Prototype"
+sidebarTitle: "Python Prototype"
+description: "A working, runnable Python implementation of the Gridiron Vault NFL card sim."
+---
+
+## How to run
+
+1. Install Python 3.10 or newer.
+2. Save the code below as `gridiron_vault.py`.
+3. Run: `python gridiron_vault.py`
+
+No external dependencies. Save file is written to `save.json` next to the script.
+
+## Controls
+
+All input is text menu driven. From the main menu you can visit the Store, open your Inventory, check the Grading Queue, or save and quit. Cards clicked from the Inventory open the Card View with **Send to Grading** and **Sell Instantly** actions.
+
+Grading uses a **real 60-second timer**. You can keep playing while a card grades; it will be ready when the timer elapses.
+
+## Full source: `gridiron_vault.py`
+
+```python
+"""
+Gridiron Vault: NFL Trading Card Sim
+Text-based prototype implementing the GDD.
+Run: python gridiron_vault.py
+"""
+import json
+import os
+import random
+import time
+import uuid
+from dataclasses import dataclass, asdict, field
+from typing import Optional
+
+SAVE_FILE = "save.json"
+GRADING_SECONDS = 60
+GRADING_FEE = 25.0
+
+# ---------------------------------------------------------------------------
+# Player roster (abbreviated for prototype; expand freely)
+# tier: S / A+ / A / B / C / D
+# ---------------------------------------------------------------------------
+ROSTER = [
+    # Superstars
+    {"name": "Patrick Mahomes",  "team": "KC",  "pos": "QB", "tier": "S",  "rookie": False},
+    {"name": "Justin Jefferson", "team": "MIN", "pos": "WR", "tier": "S",  "rookie": False},
+    {"name": "Ja'Marr Chase",    "team": "CIN", "pos": "WR", "tier": "S",  "rookie": False},
+    {"name": "Josh Allen",       "team": "BUF", "pos": "QB", "tier": "S",  "rookie": False},
+    # Elite starters
+    {"name": "CeeDee Lamb",      "team": "DAL", "pos": "WR", "tier": "A",  "rookie": False},
+    {"name": "Micah Parsons",    "team": "DAL", "pos": "EDGE","tier": "A", "rookie": False},
+    {"name": "Tyreek Hill",      "team": "MIA", "pos": "WR", "tier": "A",  "rookie": False},
+    {"name": "Sauce Gardner",    "team": "NYJ", "pos": "CB", "tier": "A",  "rookie": False},
+    {"name": "George Kittle",    "team": "SF",  "pos": "TE", "tier": "A",  "rookie": False},
+    # Top rookies (A+)
+    {"name": "Jayden Daniels",   "team": "WAS", "pos": "QB", "tier": "A+", "rookie": True,  "chase": True},
+    {"name": "Caleb Williams",   "team": "CHI", "pos": "QB", "tier": "A+", "rookie": True},
+    {"name": "Marvin Harrison Jr.","team":"ARI","pos": "WR", "tier": "A+", "rookie": True},
+    {"name": "Brock Bowers",     "team": "LV",  "pos": "TE", "tier": "A+", "rookie": True},
+    # Solid starters
+    {"name": "Trevor Lawrence",  "team": "JAX", "pos": "QB", "tier": "B",  "rookie": False},
+    {"name": "Jaylen Waddle",    "team": "MIA", "pos": "WR", "tier": "B",  "rookie": False},
+    {"name": "Bijan Robinson",   "team": "ATL", "pos": "RB", "tier": "B",  "rookie": False},
+    {"name": "Puka Nacua",       "team": "LAR", "pos": "WR", "tier": "B",  "rookie": False},
+    {"name": "DK Metcalf",       "team": "SEA", "pos": "WR", "tier": "B",  "rookie": False},
+    # Role players
+    {"name": "George Pickens",   "team": "PIT", "pos": "WR", "tier": "C",  "rookie": False},
+    {"name": "Tony Pollard",     "team": "TEN", "pos": "RB", "tier": "C",  "rookie": False},
+    {"name": "Gus Edwards",      "team": "LAC", "pos": "RB", "tier": "C",  "rookie": False},
+    # Bench
+    {"name": "Tyler Huntley",    "team": "MIA", "pos": "QB", "tier": "D",  "rookie": False},
+    {"name": "Trey Sermon",      "team": "IND", "pos": "RB", "tier": "D",  "rookie": False},
+]
+
+TIER_BPV = {
+    "S":  (80, 150),
+    "A+": (60, 120),
+    "A":  (40, 80),
+    "B":  (15, 40),
+    "C":  (3, 15),
+    "D":  (0.5, 3),
+}
+
+VARIANTS = {
+    "Common Base":       {"vm": 1.0,  "weight": 70.0},
+    "Silver Parallel":   {"vm": 2.5,  "weight": 20.0},
+    "Gold Parallel":     {"vm": 6.0,  "weight": 7.0},
+    "Downtown Insert":   {"vm": 15.0, "weight": 2.5},
+    "1-of-1 Autograph":  {"vm": 40.0, "weight": 0.5},
+}
+
+GRADE_CURVE = {  # grade -> (probability %, multiplier)
+    1:  (0.5,  0.15),
+    2:  (1.0,  0.25),
+    3:  (2.5,  0.35),
+    4:  (5.0,  0.55),
+    5:  (12.0, 0.80),
+    6:  (18.0, 1.10),
+    7:  (24.0, 1.40),
+    8:  (20.0, 1.90),
+    9:  (12.0, 3.50),
+    10: (5.0,  8.00),
+}
+
+PACKS = {
+    "rookie_hype": {
+        "name": "Rookie Hype Pack", "price": 50, "cards": 5,
+        "weights": {"Common Base": 80, "Silver Parallel": 15, "Gold Parallel": 4,
+                     "Downtown Insert": 0.9, "1-of-1 Autograph": 0.1},
+        "rookie_bias": 0.60, "guaranteed_hit": False, "chase_odds": 0.0005,
+    },
+    "pro_bowl": {
+        "name": "Pro Bowl Pack", "price": 150, "cards": 7,
+        "weights": {"Common Base": 60, "Silver Parallel": 25, "Gold Parallel": 10,
+                     "Downtown Insert": 4, "1-of-1 Autograph": 1},
+        "rookie_bias": 0.25, "guaranteed_hit": False, "guaranteed_star": True,
+        "chase_odds": 0.0035,
+    },
+    "hobby_box": {
+        "name": "Hobby Box", "price": 500, "cards": 10,
+        "weights": {"Common Base": 45, "Silver Parallel": 30, "Gold Parallel": 18,
+                     "Downtown Insert": 5, "1-of-1 Autograph": 2},
+        "rookie_bias": 0.30, "guaranteed_hit": True, "chase_odds": 0.03,
+    },
+}
+
+
+@dataclass
+class Card:
+    id: str
+    player: str
+    team: str
+    pos: str
+    tier: str
+    variant: str
+    is_rookie: bool = False
+    is_chase: bool = False
+    grade: Optional[int] = None
+    grading_started: Optional[float] = None  # unix timestamp
+
+    def status(self) -> str:
+        if self.grading_started is not None:
+            remaining = GRADING_SECONDS - (time.time() - self.grading_started)
+            if remaining > 0:
+                return f"GRADING ({int(remaining)}s left)"
+            return "GRADING (ready to reveal)"
+        if self.grade is not None:
+            return f"Graded {self.grade}"
+        return "Ungraded"
+
+    def is_available(self) -> bool:
+        return self.grading_started is None
+
+
+# ---------------------------------------------------------------------------
+# Valuation
+# ---------------------------------------------------------------------------
+def base_player_value(player: dict) -> float:
+    lo, hi = TIER_BPV[player["tier"]]
+    # Deterministic-ish per player using name hash so values are stable across sessions
+    seed = sum(ord(c) for c in player["name"])
+    random.seed(seed)
+    bpv = random.uniform(lo, hi)
+    random.seed()  # reset
+    return round(bpv, 2)
+
+
+def market_value(card: Card) -> float:
+    player = next(p for p in ROSTER if p["name"] == card.player)
+    bpv = base_player_value(player)
+    vm = VARIANTS[card.variant]["vm"]
+    chase = 2.0 if card.is_chase and card.variant == "Gold Parallel" else 1.0
+    gm = GRADE_CURVE[card.grade][1] if card.grade else 1.0
+    return round(bpv * vm * chase * gm, 2)
+
+
+# ---------------------------------------------------------------------------
+# Pack opening
+# ---------------------------------------------------------------------------
+def weighted_choice(weights: dict):
+    keys = list(weights.keys())
+    vals = list(weights.values())
+    return random.choices(keys, weights=vals, k=1)[0]
+
+
+def pick_player(rookie_bias: float, star_required: bool = False) -> dict:
+    pool = ROSTER
+    if star_required:
+        stars = [p for p in ROSTER if p["tier"] in ("S", "A", "A+")]
+        return random.choice(stars)
+    if random.random() < rookie_bias:
+        rookies = [p for p in ROSTER if p["rookie"]]
+        if rookies:
+            return random.choice(rookies)
+    return random.choice(pool)
+
+
+def make_card(player: dict, variant: str) -> Card:
+    return Card(
+        id=f"GV-{uuid.uuid4().hex[:8].upper()}",
+        player=player["name"],
+        team=player["team"],
+        pos=player["pos"],
+        tier=player["tier"],
+        variant=variant,
+        is_rookie=player.get("rookie", False),
+        is_chase=player.get("chase", False),
+    )
+
+
+def open_pack(pack_key: str) -> list:
+    pack = PACKS[pack_key]
+    cards = []
+
+    # Chase roll (replaces one slot with Jayden Daniels Gold RC)
+    chase_hit = random.random() < pack["chase_odds"]
+
+    # Guaranteed star for Pro Bowl
+    star_index = 0 if pack.get("guaranteed_star") else -1
+
+    # Guaranteed hit slot for Hobby Box
+    hit_index = pack["cards"] - 1 if pack.get("guaranteed_hit") else -1
+
+    for i in range(pack["cards"]):
+        if i == hit_index:
+            variant = weighted_choice({"Downtown Insert": 92, "1-of-1 Autograph": 8})
+            player = pick_player(pack["rookie_bias"])
+        elif i == star_index:
+            variant = weighted_choice(pack["weights"])
+            player = pick_player(pack["rookie_bias"], star_required=True)
+        else:
+            variant = weighted_choice(pack["weights"])
+            player = pick_player(pack["rookie_bias"])
+        cards.append(make_card(player, variant))
+
+    if chase_hit:
+        jd = next(p for p in ROSTER if p.get("chase"))
+        # Overwrite the hit slot if present, else last card
+        replace_idx = hit_index if hit_index >= 0 else pack["cards"] - 1
+        cards[replace_idx] = make_card(jd, "Gold Parallel")
+
+    return cards
+
+
+# ---------------------------------------------------------------------------
+# Grading
+# ---------------------------------------------------------------------------
+def roll_grade() -> int:
+    grades = list(GRADE_CURVE.keys())
+    probs = [GRADE_CURVE[g][0] for g in grades]
+    return random.choices(grades, weights=probs, k=1)[0]
+
+
+# ---------------------------------------------------------------------------
+# Game state / persistence
+# ---------------------------------------------------------------------------
+@dataclass
+class GameState:
+    balance: float = 1000.0
+    inventory: list = field(default_factory=list)
+
+    def to_dict(self):
+        return {"balance": self.balance, "inventory": [asdict(c) for c in self.inventory]}
+
+    @classmethod
+    def from_dict(cls, d):
+        gs = cls(balance=d["balance"])
+        gs.inventory = [Card(**c) for c in d["inventory"]]
+        return gs
+
+
+def save(state: GameState):
+    with open(SAVE_FILE, "w") as f:
+        json.dump(state.to_dict(), f, indent=2)
+
+
+def load() -> GameState:
+    if os.path.exists(SAVE_FILE):
+        with open(SAVE_FILE) as f:
+            return GameState.from_dict(json.load(f))
+    return GameState()
+
+
+# ---------------------------------------------------------------------------
+# UI helpers
+# ---------------------------------------------------------------------------
+def header(title: str):
+    print("\n" + "=" * 60)
+    print(f"  {title}")
+    print("=" * 60)
+
+
+def money(x: float) -> str:
+    return f"${x:,.2f}"
+
+
+def prompt(msg: str) -> str:
+    return input(f"\n{msg} > ").strip()
+
+
+# ---------------------------------------------------------------------------
+# Menus
+# ---------------------------------------------------------------------------
+def check_grading(state: GameState):
+    """Auto-finalize any cards whose 60s have elapsed."""
+    for card in state.inventory:
+        if card.grading_started and time.time() - card.grading_started >= GRADING_SECONDS:
+            card.grade = roll_grade()
+            card.grading_started = None
+            print(f"\n*** Grading complete: {card.player} ({card.variant}) -> Grade {card.grade}. "
+                  f"New MV: {money(market_value(card))} ***")
+
+
+def store_menu(state: GameState):
+    while True:
+        header("STORE")
+        print(f"Balance: {money(state.balance)}\n")
+        for i, (k, p) in enumerate(PACKS.items(), 1):
+            print(f"  [{i}] {p['name']} - {money(p['price'])} ({p['cards']} cards)")
+        print("  [b] Back")
+        choice = prompt("Select pack")
+        if choice.lower() == "b":
+            return
+        try:
+            idx = int(choice) - 1
+            key = list(PACKS.keys())[idx]
+        except (ValueError, IndexError):
+            print("Invalid."); continue
+        pack = PACKS[key]
+        if state.balance < pack["price"]:
+            print("Not enough cash."); continue
+        state.balance -= pack["price"]
+        cards = open_pack(key)
+        state.inventory.extend(cards)
+        header(f"OPENED: {pack['name']}")
+        total = 0
+        for i, c in enumerate(cards, 1):
+            mv = market_value(c)
+            total += mv
+            tag = " *** CHASE! ***" if c.is_chase and c.variant == "Gold Parallel" else ""
+            print(f"  [{i:2}] {c.player:22} {c.team:4} {c.pos:4} {c.variant:18} {money(mv):>12}{tag}")
+        print(f"\n  Total pull value: {money(total)}")
+        print(f"  New balance:      {money(state.balance)}")
+        save(state)
+
+
+def card_view(state: GameState, idx: int):
+    card = state.inventory[idx]
+    while True:
+        header("CARD VIEW")
+        print(f"  Player:       {card.player}")
+        print(f"  Team:         {card.team}")
+        print(f"  Position:     {card.pos}")
+        print(f"  Variant:      {card.variant}{' (RC)' if card.is_rookie else ''}")
+        print(f"  Card ID:      #{card.id}")
+        print(f"  Status:       {card.status()}")
+        print(f"  Market Value: {money(market_value(card))}")
+        if card.is_chase and card.variant == "Gold Parallel":
+            print("  *** CHASE CARD ***")
+        print()
+        if not card.is_available():
+            print("  Card is in the grading queue.")
+            print("  [b] Back")
+            if prompt("Choose").lower() == "b":
+                return
+            continue
+        print("  [1] Send to Grading  (fee $25.00)")
+        print("  [2] Sell Instantly")
+        print("  [b] Back")
+        c = prompt("Choose").lower()
+        if c == "1":
+            if card.grade is not None:
+                print("Already graded."); continue
+            if state.balance < GRADING_FEE:
+                print("Not enough cash for grading fee."); continue
+            state.balance -= GRADING_FEE
+            card.grading_started = time.time()
+            print(f"\n{card.player} sent to grading. Check back in {GRADING_SECONDS}s.")
+            save(state); return
+        elif c == "2":
+            mv = market_value(card)
+            state.balance += mv
+            state.inventory.pop(idx)
+            print(f"\nSold {card.player} ({card.variant}) for {money(mv)}.")
+            print(f"New balance: {money(state.balance)}")
+            save(state); return
+        elif c == "b":
+            return
+
+
+def inventory_menu(state: GameState):
+    while True:
+        check_grading(state)
+        header("INVENTORY")
+        print(f"Balance: {money(state.balance)}   Cards: {len(state.inventory)}\n")
+        if not state.inventory:
+            print("  (empty)")
+        for i, c in enumerate(state.inventory, 1):
+            mv = market_value(c)
+            tag = "*" if c.is_chase and c.variant == "Gold Parallel" else " "
+            print(f"  [{i:2}]{tag} {c.player:22} {c.variant:18} {c.status():25} {money(mv):>12}")
+        print("\n  [#] Open card   [b] Back")
+        c = prompt("Choose")
+        if c.lower() == "b":
+            return
+        try:
+            idx = int(c) - 1
+            if 0 <= idx < len(state.inventory):
+                card_view(state, idx)
+        except ValueError:
+            pass
+
+
+def main():
+    state = load()
+    header("GRIDIRON VAULT: NFL Card Sim")
+    print("Chase card at launch: Jayden Daniels RC, Gold Parallel.")
+    while True:
+        check_grading(state)
+        header("MAIN MENU")
+        print(f"  Balance: {money(state.balance)}")
+        print(f"  Inventory: {len(state.inventory)} cards")
+        print("\n  [1] Store")
+        print("  [2] Inventory")
+        print("  [3] Save and Quit")
+        c = prompt("Choose")
+        if c == "1":
+            store_menu(state)
+        elif c == "2":
+            inventory_menu(state)
+        elif c == "3":
+            save(state)
+            print("Saved. Goodbye.")
+            return
+
+
+if __name__ == "__main__":
+    main()
+```
+
+## What's implemented from the GDD
+
+- Dynamic valuation with tier-based BPV, variant multiplier, chase bonus, and grade multiplier.
+- Jayden Daniels RC Gold Parallel as the chase, with x2.0 bonus and elevated Hobby Box odds.
+- Three packs (Rookie Hype, Pro Bowl, Hobby Box) with correct pull rates, guaranteed star and guaranteed hit logic.
+- Inventory list with clickable card indexes and full Card View menu.
+- Send to Grading with \$25 fee, 60-second real timer, weighted 1 to 10 grade roll, permanent grade applied to MV.
+- Persistent save to `save.json` so grading can complete across sessions.
+
+## Next steps you can add
+
+- Player marketplace with listing fees.
+- Daily market fluctuation cron that nudges BPV ±10%.
+- Set completion bonuses.
+- Web UI: wrap the same functions in Flask or FastAPI and render the Card View in HTML.
